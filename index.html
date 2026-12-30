@@ -17,7 +17,8 @@
 <title>Minha Carteira</title>
 <script>
 (function(){ var t = null; try { t = localStorage.getItem('carteira.ui.tema'); } catch (e){}
-  document.documentElement.dataset.theme = t === 'escuro' || (t !== 'claro' && matchMedia('(prefers-color-scheme: dark)').matches) ? 'dark' : 'light'; })();
+  document.documentElement.dataset.theme = t === 'escuro' || (t !== 'claro' && matchMedia('(prefers-color-scheme: dark)').matches) ? 'dark' : 'light';
+  try { document.documentElement.dataset.perfil = localStorage.getItem('carteira.ui.perfil') || 'arthur'; } catch (e){} })();
 </script>
 <style>
 /* ===================== TEMA (o atributo data-theme é definido no <head>) ===================== */
@@ -28,7 +29,7 @@
   --grid:#e2e7dd; --axis:#b9c2b5; --border:#dbe1d6;
   --field:#ffffff; --field-bd:#aab5a7; --accent:#1d5a3a; --accent-ink:#ffffff; --link:#1d5a3a;
   --hero:#173f2b; --hero-2:#c4d6c8; --hero-chip:rgba(255,255,255,.13); --hero-neg:#ffc2b0;
-  --terra:#8a5a2b;
+  --terra:#8a5a2b; --logo:#1d5a3a;
   --s1:#0f6b3f; --s2:#c9851c; --s3:#4a7fd0;
   --pos:#11683a; --neg:#ae2f22; --sombra:0 1px 2px rgba(22,32,26,.05);
   --warn-bg:#fdf3dc; --warn-bd:#d9a441; --warn-ink:#573c06;
@@ -44,6 +45,24 @@
   --s1:#3bab70; --s2:#c4882a; --s3:#5a8ce0;
   --pos:#6fce97; --neg:#f2968a; --sombra:none;
   --warn-bg:#2f2610; --warn-bd:#a97a24; --warn-ink:#f3d694;
+}
+
+/* Carteira da Bruna: azul-marinho. Verde e vermelho de ganho e perda não mudam, porque têm significado. */
+:root[data-perfil="bruna"]{
+  --bg:#eff2f8; --surface-2:#e3e9f4;
+  --ink:#131b2c; --ink-2:#465068; --muted:#5f6982;
+  --grid:#dfe5f0; --axis:#b3bdd0; --border:#d7deeb;
+  --logo:#1f3a78; --field-bd:#a3aec4; --accent:#1b2f5e; --link:#1f3f85;
+  --hero:#14244a; --hero-2:#c3cfe8;
+  --s1:#1f4e9c; --s3:#1a9484; --sombra:0 1px 2px rgba(19,27,44,.05);
+}
+:root[data-perfil="bruna"][data-theme="dark"]{
+  --bg:#0d1220; --surface:#151d2e; --surface-2:#212c44;
+  --ink:#e9eef8; --ink-2:#b5bfd4; --muted:#909bb4;
+  --grid:#253049; --axis:#435070; --border:#283450;
+  --field:#0f1626; --field-bd:#4d5b7c; --accent:#9db8f2; --accent-ink:#0c1730; --link:#aac2f5;
+  --hero:#1d3263; --hero-2:#c0cdea;
+  --s1:#5b8def; --s3:#2fa394; --sombra:none;
 }
 
 /* ===================== BASE ===================== */
@@ -1054,6 +1073,7 @@ const Perfil = {
   /** Lê a cópia deste aparelho; a nuvem completa em seguida. */
   carregar(id){
     this.atual = id;
+    document.documentElement.dataset.perfil = id; Tema.aplicar();   // cada carteira tem a sua cor
     const o = Persist.ler(PERFIS[id].ls), v = o && !o.exemplo ? validarDados(o) : null;
     if (v && !v.ok) Persist.gravar(PERFIS[id].ls + '.invalido', o);
     S = v && v.ok ? normalizar(o) : vazio();
@@ -1251,7 +1271,7 @@ document.addEventListener('visibilitychange', () => {
 /* =====================================================================
    6. INTERFACE
    ===================================================================== */
-const LOGO = '<svg viewBox="0 0 28 28" aria-hidden="true"><rect width="28" height="28" rx="8" fill="#1d5a3a"/><path d="M7.5 20.5v-5M14 20.5v-9M20.500 20.5V7" stroke="#fff" stroke-width="3.400" stroke-linecap="round"/><path d="M6.500 9.500l5-4" stroke="#e0a93b" stroke-width="2.400" stroke-linecap="round"/></svg>';
+const LOGO = '<svg viewBox="0 0 28 28" aria-hidden="true"><rect width="28" height="28" rx="8" style="fill:var(--logo,var(--hero))"/><path d="M7.5 20.5v-5M14 20.5v-9M20.500 20.5V7" stroke="#fff" stroke-width="3.400" stroke-linecap="round"/><path d="M6.500 9.500l5-4" stroke="#e0a93b" stroke-width="2.400" stroke-linecap="round"/></svg>';
 let S = vazio();
 let cacheResumo = null;   // resumo que alimenta o gráfico da tela atual
 let cacheTotal = null;    // resumo da carteira inteira (renovado a cada render)
@@ -1312,7 +1332,7 @@ const Tema = {
   aplicar(forcado){
     const e = forcado && forcado !== 'auto' ? (forcado === 'escuro' ? 'dark' : 'light') : this.efetivo();
     document.documentElement.dataset.theme = e;
-    $('meta[name="theme-color"]').content = e === 'dark' ? '#0f1511' : '#f2f4ee';
+    $('meta[name="theme-color"]').content = getComputedStyle(document.documentElement).getPropertyValue('--bg').trim();
     const b = $('#btn-tema');
     b.innerHTML = ic(e === 'dark' ? 'sol' : 'lua');
     b.setAttribute('aria-label', e === 'dark' ? 'Usar tema claro' : 'Usar tema escuro');
