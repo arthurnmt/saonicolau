@@ -129,6 +129,12 @@ h3{font-size:14px;margin:16px 0 6px;color:var(--ink-2)}
 .hero .num.longo{font-size:clamp(26px,8vw,46px)}
 .hero-chips{display:flex;flex-wrap:wrap;gap:8px}
 .hero-chips>span{background:var(--hero-chip);border-radius:9px;padding:6px 10px;font-size:14px;font-weight:600;font-variant-numeric:tabular-nums}
+.hero-ganhos{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:8px}
+.hero-ganhos>div{background:var(--hero-chip);border-radius:12px;padding:9px 11px;min-width:0}
+.hero-ganhos b{display:block;font-size:clamp(14px,4.5vw,20px);line-height:1.35;font-variant-numeric:tabular-nums;white-space:nowrap}
+.hero-ganhos small{font-size:13px;color:var(--hero-2);font-variant-numeric:tabular-nums}
+.hero-ganhos .neg{color:var(--hero-neg)}.hero-ganhos .pos,.hero-ganhos .zero{color:#fff}
+@media (min-width:900px){.hero-ganhos{grid-template-columns:repeat(2,minmax(0,260px))}}
 .hero-chips .neg{color:var(--hero-neg)}.hero-chips .pos{color:#fff}
 .hero .sub{font-size:13px;color:var(--hero-2);margin-top:12px}
 .cards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-bottom:14px}
@@ -157,6 +163,8 @@ h3{font-size:14px;margin:16px 0 6px;color:var(--ink-2)}
 .item .d{text-align:right;font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap}
 .item .s{font-size:13px;color:var(--ink-2);min-width:0}
 .item .s.d{font-weight:400}
+.item .gs{grid-column:1/-1;display:flex;justify-content:space-between;gap:12px;font-size:13px;color:var(--ink-2);font-variant-numeric:tabular-nums}
+.tblwrap.so-pc th,.tblwrap.so-pc td{padding-left:4px;padding-right:4px}
 .item .cheio{grid-column:1/-1}
 .item.enc{opacity:.72}
 .medidor{grid-column:1/-1;height:8px;border-radius:4px;background:var(--surface-2);margin:5px 0;overflow:hidden}
@@ -326,6 +334,16 @@ function addMeses(iso, n){
 }
 function isoLocal(d){ return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; }
 function hojeISO(){ return isoLocal(new Date()); }
+/** Dia útil bancário nacional (fins de semana e feriados, inclusive os que dependem da Páscoa). */
+function diaUtil(iso){
+  const n = diaNum(iso), wd = new Date(n * DIA).getUTCDay(), y = +iso.slice(0, 4);
+  if (wd === 0 || wd === 6 || ['01-01', '04-21', '05-01', '09-07', '10-12', '11-02', '11-15', '11-20', '12-25'].includes(iso.slice(5))) return false;
+  const a = y % 19, b = Math.floor(y / 100), c = y % 100, h = (19 * a + b - Math.floor(b / 4) - Math.floor((b - Math.floor((b + 8) / 25) + 1) / 3) + 15) % 30,
+    l = (32 + 2 * (b % 4) + 2 * Math.floor(c / 4) - h - c % 4) % 7, m = Math.floor((a + 11 * h + 22 * l) / 451), k = h + l - 7 * m + 114,
+    pascoa = Date.UTC(y, Math.floor(k / 31) - 1, k % 31 + 1) / DIA;
+  return ![-48, -47, -2, 60].includes(n - pascoa);
+}
+function utilAnterior(iso){ do iso = addDias(iso, -1); while (!diaUtil(iso)); return iso; }
 function fmtData(s){ if (!s) return '—'; const [y, m, d] = s.split('-'); return `${d}/${m}/${y}`; }
 function fmtDataHora(iso){
   if (!iso) return '';
@@ -474,7 +492,7 @@ const Calc = (() => {
     const cdiDatas = Object.keys(st.series.cdi || {}).filter(d => Number.isFinite(+st.series.cdi[d])).sort();
     const ipcaMeses = Object.keys(st.series.ipca || {}).sort();
     const selicDatas = Object.keys(st.series.selic || {}).filter(d => Number.isFinite(+st.series.selic[d])).sort();
-    const ctx = {hoje, moeda, byId, cdiDatas, cdiVals: cdiDatas.map(d => +st.series.cdi[d]), ipca: st.series.ipca || {},
+    const ctx = {hoje, moeda, byId, atual: st.atual || {px: {}, fx: {}}, cdiDatas, cdiVals: cdiDatas.map(d => +st.series.cdi[d]), ipca: st.series.ipca || {},
       selicDatas, selicVals: selicDatas.map(d => +st.series.selic[d]),
       ipcaUltimo: ipcaMeses.length ? +st.series.ipca[ipcaMeses[ipcaMeses.length - 1]] : null,
       px: {}, fx: {}, cache: {}, flags: {}};
@@ -724,15 +742,55 @@ const Calc = (() => {
     return Object.keys(soma).map(c => ({classe: c, valor: soma[c], pct: tot > 0 ? soma[c] / tot : 0}))
       .filter(x => x.valor > 0).sort((a, b) => b.valor - a.valor);
   }
+  /** Quanto rendeu hoje: valor de agora − valor no fechamento anterior − aportes e resgates feitos no meio.
+      Exterior: fechamento do pregão anterior. Cripto: preço à meia-noite. Câmbio: fechamento anterior.
+      Renda fixa: o último dia útil divulgado pelo Banco Central; em dia não útil, zero.
+      Sem cotação de hoje, o ativo fica de fora e entra em `faltam`: não se inventa variação. */
+  function rendeuHoje(ctx, gs){
+    const D = ctx.hoje, deHoje = o => o && o.em && isoLocal(new Date(o.em)) === D;
+    const fxAnt = m => { if (m === 'BRL') return 1; const o = ctx.atual.fx[m]; return deHoje(o) && o.ant > 0 ? o.ant : null; };
+    const fluxo = (g, desde) => g.lancs.filter(l => l.data > desde && l.data <= D).map(l => sinal(l) * valorLanc(ctx, g.ativo, l));
+    let ganho = 0, base = 0, algum = false;
+    const faltam = [];
+    for (const g of gs){
+      const a = g.ativo;
+      if (a.encerrado || !g.primeira || g.primeira > D) continue;
+      let antes = null, desde = addDias(D, -1);
+      const cVista = fxAnt(ctx.moeda);
+      if (ehRF(a)){
+        const ds = a.indexador === 'SELIC' ? ctx.selicDatas : ctx.cdiDatas, u = ds[lowerBound(ds, D) - 1];
+        if (u && diaNum(D) - diaNum(u) <= 7 && cVista){
+          const v = simular(g.lancs.map(l => ({data: l.data, v: sinal(l) * l.valor})), diaUtil(D) ? [u, D] : [D], (d1, d2) => fatorRF(ctx, a, d1, d2));
+          if (diaUtil(D)){ antes = v[0] / cVista; desde = u; }
+          else antes = (v[0] - g.lancs.filter(l => l.data === D).reduce((x, l) => x + sinal(l) * l.valor, 0)) / cVista;
+        }
+      } else {
+        const q = posicao(g.lancs, desde).q, at = ctx.atual.px[a.id];
+        if (q === 0 && posicao(g.lancs, D).q === 0) continue;
+        if (q === 0) antes = 0;
+        else if (deHoje(at) && at.ant > 0){
+          if (a.moeda === ctx.moeda) antes = q * at.ant;
+          else { const c = fxAnt(a.moeda); if (c && cVista) antes = q * at.ant * c / cVista; }
+        }
+      }
+      if (antes === null){ faltam.push(a.nome); continue; }
+      const fl = fluxo(g, desde);
+      algum = true;
+      ganho += valoresAtivo(ctx, g, [D])[0] - antes - fl.reduce((x, v) => x + v, 0);
+      base += antes + fl.reduce((x, v) => x + Math.max(0, v), 0);
+    }
+    if (Math.abs(ganho) < 0.005) ganho = 0;
+    return {ganho: algum ? ganho : null, pct: algum && base > 0 ? ganho / base : null, faltam};
+  }
   /** Tudo que a tela Resumo precisa, avaliado em `hoje`. */
   function resumo(st, hoje, moeda = 'BRL'){
     const gs = agrupar(st).filter(g => g.lancs.length);
     if (!gs.length) return {vazio: true};
     const ctx = contexto(st, hoje, moeda);
-    const carteira = analisar(ctx, gs, hoje);
+    const carteira = Object.assign(analisar(ctx, gs, hoje), {dia: rendeuHoje(ctx, gs)});
     const ativos = gs.map(g => {
       const a = g.ativo, r = analisar(ctx, [g], hoje);
-      const extra = {ativo: a, pct: carteira.valor > 0 ? r.valor / carteira.valor : 0};
+      const extra = {ativo: a, dia: rendeuHoje(ctx, [g]), pct: carteira.valor > 0 ? r.valor / carteira.valor : 0};
       if (!ehRF(a)){
         const pos = posicao(g.lancs, hoje), s = ctx.px[a.id];
         extra.pos = pos;
@@ -754,7 +812,7 @@ const Calc = (() => {
     const classes = CLASSES.map(c => {
       const gc = gs.filter(g => g.ativo.classe === c);
       if (!gc.length) return null;
-      return Object.assign(analisar(ctx, gc, hoje), {classe: c});
+      return Object.assign(analisar(ctx, gc, hoje), {classe: c, dia: rendeuHoje(ctx, gc)});
     }).filter(Boolean).map(k => Object.assign(k, {pct: carteira.valor > 0 ? k.valor / carteira.valor : 0}));
     // CDI e IPCA são índices em reais: a comparação é sempre feita em R$; só os valores finais são convertidos.
     const bench = benchmark(ctx, gs, hoje, moeda === 'BRL' ? carteira.xirr : analisar(contexto(st, hoje), gs, hoje).xirr);
@@ -772,7 +830,7 @@ const Calc = (() => {
     };
   }
   return {serie, ultimoAte, contexto, precoEm, fxEm, fatorCDI, fatorSelic, fatorIPCA, fatorRF, diasUteis, simular, agrupar, posicao,
-    brlLanc, valorLanc, valoresAtivo, xirr, analisar, benchmark, evolucao, alocacao, resumo};
+    brlLanc, valorLanc, valoresAtivo, rendeuHoje, xirr, analisar, benchmark, evolucao, alocacao, resumo};
 })();
 
 /* =====================================================================
@@ -827,7 +885,8 @@ const Rede = {
           for (const m of moedas){
             const o = j[m + 'BRL'];
             if (o && +o.bid > 0){
-              S.atual.fx[m] = {valor: +o.bid, em: agora, pct: +o.pctChange, alta: +o.high, baixa: +o.low};
+              S.atual.fx[m] = {valor: +o.bid, em: agora, pct: +o.pctChange, alta: +o.high, baixa: +o.low,
+                ant: isoLocal(new Date(+o.timestamp * 1000)) === hoje && Number.isFinite(+o.varBid) ? +o.bid - +o.varBid : +o.bid};   // sem negócio hoje = sem variação
               this.gravarFx(m, hoje, +o.bid);
             }
             else this.erros.push(`Câmbio: ${m} não encontrado`);
@@ -842,7 +901,10 @@ const Rede = {
           const j = await this.json(`https://api.coingecko.com/api/v3/simple/price?ids=${ids.map(encodeURIComponent).join(',')}&vs_currencies=${vs.join(',')}`);
           for (const a of cr){
             const v = j[a.codigo] && j[a.codigo][a.moeda.toLowerCase()];
-            if (v > 0){ S.atual.px[a.id] = {preco: v, em: agora}; this.gravarPx(a.id, hoje, v); }
+            if (v > 0){
+              const x = S.atual.px[a.id], ant = x && x.antDia === hoje && x.antCod === a.codigo ? x.ant : await this.meiaNoite(a, hoje);
+              S.atual.px[a.id] = {preco: v, em: agora, ant, antDia: ant ? hoje : null, antCod: a.codigo}; this.gravarPx(a.id, hoje, v);
+            }
             else this.erros.push(`Cripto: código "${a.codigo}" não encontrado no CoinGecko`);
           }
         } catch (e){ this.erros.push('Cripto: ' + e.message); }
@@ -856,7 +918,7 @@ const Rede = {
           tvOk = true; faltam = [];
           for (const a of ex){
             const o = tv[a.codigo.toUpperCase()];
-            if (o && o.close > 0){ S.atual.px[a.id] = {preco: o.close, em: agora, fonte: 'TradingView'}; this.gravarPx(a.id, hoje, o.close); }
+            if (o && o.close > 0){ S.atual.px[a.id] = {preco: o.close, em: agora, fonte: 'TradingView', ant: o.sessao === hoje ? o.ant : o.close}; this.gravarPx(a.id, hoje, o.close); }
             else faltam.push(a);
           }
         } catch (e){ this.erros.push('Exterior (TradingView): ' + e.message); }
@@ -880,7 +942,11 @@ const Rede = {
       // 4. CDI, Selic e IPCA (Banco Central) — uma vez por dia (ou já, se a Selic passou a ser usada)
       const primeira = S.lancamentos.map(l => l.data).sort()[0];
       const faltaSelic = S.ativos.some(a => a.indexador === 'SELIC') && !Object.keys(S.series.selic || {}).length;
-      if (primeira && (forcar || S.meta.bcbEm !== hoje || faltaSelic)){
+      // O CDI de ontem costuma sair durante a manhã: enquanto não sai, pergunta de novo a cada 30 min
+      const cdiUlt = Object.keys(S.series.cdi || {}).sort().pop();
+      const faltaCDI = S.ativos.some(ehRF) && (!cdiUlt || cdiUlt < utilAnterior(hoje)) && Date.now() - (this.ultBcb || 0) > 30 * 60000;
+      if (primeira && (forcar || S.meta.bcbEm !== hoje || faltaSelic || faltaCDI)){
+        this.ultBcb = Date.now();
         try { await this.bcb(primeira, hoje); S.meta.bcbEm = hoje; }
         catch (e){ this.erros.push('Banco Central: ' + e.message); }
       }
@@ -894,14 +960,24 @@ const Rede = {
     }
   },
 
+  /** Preço da cripto à meia-noite de hoje (uma consulta por dia). Sem resposta, devolve null e tenta de novo na próxima rodada. */
+  async meiaNoite(a, hoje){
+    try {
+      const j = await this.json(`https://api.coingecko.com/api/v3/coins/${encodeURIComponent(a.codigo)}/market_chart?vs_currency=${a.moeda.toLowerCase()}&days=2`);
+      const t0 = new Date(hoje + 'T00:00:00').getTime();
+      const p = (j.prices || []).filter(x => x[1] > 0 && Math.abs(x[0] - t0) <= 2 * 3600000).sort((x, y) => Math.abs(x[0] - t0) - Math.abs(y[0] - t0))[0];
+      return p ? p[1] : null;
+    } catch (e){ return null; }
+  },
+
   /** TradingView (scanner público, sem chave). Aceita "VOO" (procura pelo nome) ou "AMEX:VOO" (bolsa explícita).
-      Devolve {CODIGO: {simbolo, close, moeda, perf}}; perf = variações % de 1 sem., 1/3/6 meses, ano e 12 meses. */
+      Devolve {CODIGO: {simbolo, close, moeda, ant (fechamento anterior), sessao (dia do pregão), perf}}; perf = variações % de 1 sem., 1/3/6 meses, ano e 12 meses. */
   async tradingView(codigos){
     const nomes = [...new Set(codigos.map(c => c.toUpperCase()))];
-    const cols = ['name', 'close', 'currency', 'is_primary', 'Perf.W', 'Perf.1M', 'Perf.3M', 'Perf.6M', 'Perf.YTD', 'Perf.Y'];
+    const cols = ['name', 'close', 'currency', 'is_primary', 'Perf.W', 'Perf.1M', 'Perf.3M', 'Perf.6M', 'Perf.YTD', 'Perf.Y', 'close[1]', 'time'];
     const url = 'https://scanner.tradingview.com/america/scan';
     const pedir = async body => ((await this.json(url, {method: 'POST', body: JSON.stringify(body)})).data || []);
-    const ler = row => ({simbolo: row.s, close: +row.d[1], moeda: row.d[2], primario: !!row.d[3],
+    const ler = row => ({simbolo: row.s, close: +row.d[1], moeda: row.d[2], primario: !!row.d[3], ant: +row.d[10] || null, sessao: row.d[11] > 0 ? isoLocal(new Date(row.d[11] * 1000)) : null,
       perf: {W: row.d[4], M1: row.d[5], M3: row.d[6], M6: row.d[7], YTD: row.d[8], Y: row.d[9]}});
     const out = {};
     const simples = nomes.filter(c => !c.includes(':')), diretos = nomes.filter(c => c.includes(':'));
@@ -1472,6 +1548,7 @@ function listaAvisos(){
   if (R.temRF && R.flags.semCDI) grave(`<b>Ainda sem CDI do Banco Central:</b> a renda fixa aparece pelo valor aplicado, sem rendimento. Atualize as cotações quando estiver online.`);
   if (R.flags.ipcaEstimado) info('IPCA do mês corrente ainda não divulgado: usado o último IPCA conhecido como estimativa.');
   if (moedaTela() === 'USD') info('Em dólar, cada aporte usa o câmbio do dia dele e o patrimônio usa o de hoje. A renda fixa aparece em R$ nas linhas dela, mas entra convertida no total. A comparação com CDI e IPCA é sempre feita em reais.');
+  info(`<b>Rendeu hoje:</b> exterior, desde o fechamento anterior da bolsa; cripto, desde a meia-noite; os dois em R$ incluem a variação do dólar no dia. Renda fixa: o rendimento do último dia útil divulgado pelo Banco Central, que sai com um dia de atraso. Aportes e resgates não contam como rendimento.`);
   if (R.temCambio) info('A rentabilidade em R$ de ativos em moeda estrangeira e cripto inclui variação cambial.');
   if (Object.keys(S.meta.aprox || {}).some(id => R.ativos.some(a => a.ativo.id === id))) info('O gráfico de evolução do exterior usa um <b>histórico aproximado</b> (preços de 1 semana, 1, 3, 6 e 12 meses atrás e do início do ano) até acumular as cotações diárias. Os valores de hoje são exatos.');
   return L;
@@ -1556,11 +1633,20 @@ function cardDolar(atual, compras, hoje){
   }
   return `<div class="card"><div class="lbl">Dólar hoje (US$ 1)</div><div class="val">R$ ${num(valor, 4)} ${dia}</div><div class="sub">${sub}</div>${spark}</div>`;
 }
-/** Destaque verde do topo: valor, ganho e comparação com o CDI. */
+const semSeta = v => `<span class="${v < 0 ? 'neg' : 'pos'}">${v > 0 ? '+' : ''}${din(v)}</span>`;
+const comSinal = v => `${v > 0 ? '+' : ''}${pct(v)}`;
+const valorDia = d => d.ganho == null ? '—' : d.ganho === 0 ? `<span class="zero">${din(0)}</span>` : sinalBRL(d.ganho);
+/** Linhas "Hoje" e "Total" dos itens de lista. */
+const linhasGanho = r => `<span class="gs"><span>Hoje</span><span>${valorDia(r.dia)}${r.dia.pct ? ` (${comSinal(r.dia.pct)})` : ''}</span></span>
+      <span class="gs"><span>Total</span><span>${sinalBRL(r.ganho)}${r.simples != null ? ` (${comSinal(r.simples)})` : ''}</span></span>`;
+/** Destaque verde do topo: valor, ganho de hoje, ganho total e comparação com o CDI. */
 function hero(rotulo, R, sub){
   const c = R.carteira, b = R.bench, v = din(c.valor);
   return `<section class="hero"><div class="lbl">${rotulo}</div><div class="num${v.length > 15 ? ' longo' : ''}">${v}</div>
-    <div class="hero-chips"><span>${sinalBRL(c.ganho)}${c.simples != null ? ` (${c.simples >= 0 ? '+' : ''}${pct(c.simples)})` : ''}</span>${b && b.pctCDI != null ? `<span>${num(b.pctCDI * 100, 0)}% do CDI</span>` : ''}</div>
+    <div class="hero-ganhos"><div><small>Rendeu hoje</small><b>${c.dia.ganho == null ? '—' : semSeta(c.dia.ganho)}</b><small>${c.dia.pct != null ? comSinal(c.dia.pct) : 'aguardando cotações'}</small></div>
+      <div><small>Rendeu no total</small><b>${semSeta(c.ganho)}</b><small>${c.simples != null ? comSinal(c.simples) : ''}</small></div></div>
+    ${b && b.pctCDI != null ? `<div class="hero-chips"><span>${num(b.pctCDI * 100, 0)}% do CDI</span></div>` : ''}
+    ${c.dia.ganho != null && c.dia.faltam.length ? `<div class="sub">Hoje sem contar ${c.dia.faltam.map(esc).join(', ')}: faltam os dados do dia.</div>` : ''}
     ${sub ? `<div class="sub">${sub}</div>` : ''}</section>`;
 }
 function cardsRetorno(R){
@@ -1619,10 +1705,11 @@ function viewResumo(){
   const divisao = linhas.length ? `<section class="painel"><h2>${fc ? 'Divisão por ativo' : 'Divisão por classe'}</h2><ul class="lista">
     ${linhas.map(l => `<li><button class="item" data-act="${l.act}" data-id="${esc(l.id)}"><span class="t">${esc(l.nome)}</span><span class="d">${din(l.r.valor, l.r.moeda)}</span>
       <span class="medidor"><i style="width:${(l.r.pct / maior * 100).toFixed(1)}%"></i></span>
-      <span class="s">${pct(l.r.pct, 1)} · aportado ${din(l.r.aportado, l.r.moeda)}</span><span class="s d">${fmtRet(l.r)}</span></button></li>`).join('')}</ul></section>` : '';
+      <span class="s">${pct(l.r.pct, 1)} · aportado ${din(l.r.aportado, l.r.moeda)}</span><span class="s d">${fmtRet(l.r)}</span>
+      ${emMoeda(l.r.moeda, () => linhasGanho(l.r))}</button></li>`).join('')}</ul></section>` : '';
 
   const lista = ordenarAtivos(R.ativos.filter(a => ui.mostrarEnc || !(a.ativo.encerrado || (a.pos && a.pos.q === 0 && a.valor === 0))));
-  const CRIT = [['valor', 'Maior valor'], ['ganho', 'Maior ganho'], ['ret', 'Maior retorno'], ['aportado', 'Mais aportado'], ['nome', 'Nome']];
+  const CRIT = [['valor', 'Maior valor'], ['hoje', 'Rendeu mais hoje'], ['ganho', 'Maior ganho'], ['ret', 'Maior retorno'], ['aportado', 'Mais aportado'], ['nome', 'Nome']];
   return `${cabecalho('Resumo')}${filtro}
     ${hero(fc ? `Patrimônio em ${esc(fc)}` : 'Patrimônio', R, sub)}${barraEstado()}
     ${painelEvolucao(R, 'Evolução')}
@@ -1640,13 +1727,14 @@ const subAtivo = x => [x.codigo && !ehRF(x) ? x.codigo.toUpperCase() : '', ehRF(
 function itemPosicao(a){
   const x = a.ativo;
   return `<li><button class="item${x.encerrado ? ' enc' : ''}" data-act="abrir-ativo" data-id="${esc(x.id)}"><span class="t">${esc(x.nome)}</span><span class="d">${din(a.valor)}</span>
-    <span class="s">${subAtivo(x)} · ${pct(a.pct, 1)}</span><span class="s d">${sinalBRL(a.ganho)}</span>
-    <span class="s">${a.pos ? `${qtd(a.pos.q)} × ${fmtMoeda(ehRF(x) ? a.precoRF : a.precoVista, MV)}` : ''}</span><span class="s d">${fmtRet(a)}</span>
+    <span class="s">${subAtivo(x)} · ${pct(a.pct, 1)}</span><span class="s d">${fmtRet(a)}</span>
+    <span class="s cheio">${a.pos ? `${qtd(a.pos.q)} × ${fmtMoeda(ehRF(x) ? a.precoRF : a.precoVista, MV)}` : ''}</span>
+    ${linhasGanho(a)}
     ${!ehRF(x) && !a.temCotacao ? '<span class="cheio"><span class="velho">⚠ preço da compra, sem cotação</span></span>' : ''}</button></li>`;
 }
 function tabelaPosicoes(lista, fc){
   const th = (k, t, n) => `<th class="${n ? 'n' : ''}" aria-sort="${ui.sort.key === k ? (ui.sort.dir > 0 ? 'ascending' : 'descending') : 'none'}"><button class="th" data-act="sort" data-id="${k}">${t}${ui.sort.key === k ? (ui.sort.dir > 0 ? ' ↑' : ' ↓') : ''}</button></th>`;
-  return `<div class="tblwrap so-pc"><table><thead><tr>${th('nome', 'Ativo')}<th class="n">Quantidade</th><th class="n">Preço médio</th><th class="n">Preço atual</th>${th('valor', 'Valor', 1)}${th('pct', fc ? '% da classe' : '%', 1)}${th('aportado', 'Aportado líq.', 1)}${th('ganho', 'Ganho', 1)}${th('ret', 'Retorno', 1)}</tr></thead><tbody>
+  return `<div class="tblwrap so-pc"><table><thead><tr>${th('nome', 'Ativo')}<th class="n">Quantidade</th><th class="n">Preço atual</th>${th('valor', 'Valor', 1)}${th('aportado', 'Aportado líq.', 1)}${th('hoje', 'Hoje', 1)}${th('ganho', 'Ganho', 1)}${th('ret', 'Retorno', 1)}</tr></thead><tbody>
     ${lista.map(a => emMoeda(a.moeda, () => {
       const x = a.ativo, rf = ehRF(x), traco = '<span class="mut">—</span>';
       const varMoeda = !rf && a.pos.pm ? (a.preco / a.pos.pm - 1) : null;
@@ -1654,13 +1742,13 @@ function tabelaPosicoes(lista, fc){
         : !a.temCotacao ? `${fmtMoeda(a.precoVista, MV)}<div class="peq"><span class="velho">⚠ sem cotação</span></div>`
         : `${fmtMoeda(a.precoVista, MV)}${x.moeda !== MV ? `<div class="mut peq">${fmtMoeda(a.preco, x.moeda)}</div>` : ''}<div class="mut peq">${esc(quando(x, a.precoData))}</div>${varMoeda != null && x.moeda !== 'BRL' ? `<div class="peq">${sinalPct(varMoeda)} em ${x.moeda}</div>` : ''}`;
       return `<tr class="${x.encerrado ? 'enc' : ''}"><td><button class="link" data-act="abrir-ativo" data-id="${esc(x.id)}">${esc(x.nome)}</button><div class="mut peq">${subAtivo(x)}</div></td>
-        <td class="n">${a.pos ? qtd(a.pos.q) : traco}</td><td class="n">${a.pos ? fmtMoeda(rf ? a.pos.pm : a.pmVista, MV) : traco}</td><td class="n">${pTd}</td>
-        <td class="n">${din(a.valor)}${!rf && x.moeda !== MV ? `<div class="mut peq">${fmtMoeda(a.valorMoeda, x.moeda)}</div>` : ''}</td><td class="n">${pct(a.pct, 1)}</td><td class="n">${din(a.aportado)}</td><td class="n">${sinalBRL(a.ganho)}<div class="peq">${sinalPct(a.simples)}</div></td><td class="n">${fmtRet(a)}</td></tr>`;
+        <td class="n">${a.pos ? `${qtd(a.pos.q)}<div class="mut peq">médio ${fmtMoeda(rf ? a.pos.pm : a.pmVista, MV)}</div>` : traco}</td><td class="n">${pTd}</td>
+        <td class="n">${din(a.valor)}${!rf && x.moeda !== MV ? `<div class="mut peq">${fmtMoeda(a.valorMoeda, x.moeda)}</div>` : ''}<div class="mut peq">${pct(a.pct, 1)} ${fc ? 'da classe' : 'do total'}</div></td><td class="n">${din(a.aportado)}</td><td class="n">${valorDia(a.dia)}${a.dia.pct ? `<div class="peq">${sinalPct(a.dia.pct)}</div>` : ''}</td><td class="n">${sinalBRL(a.ganho)}<div class="peq">${sinalPct(a.simples)}</div></td><td class="n">${fmtRet(a)}</td></tr>`;
     })).join('')}</tbody></table></div>`;
 }
 function ordenarAtivos(lista){
   const {key, dir} = ui.sort;
-  const val = a => ({nome: a.ativo.nome.toLowerCase(), valor: a.cmp.valor, pct: a.pct, aportado: a.cmp.aportado, ganho: a.cmp.ganho, ret: a.xirr ?? a.simples ?? -Infinity})[key];
+  const val = a => ({nome: a.ativo.nome.toLowerCase(), valor: a.cmp.valor, pct: a.pct, aportado: a.cmp.aportado, ganho: a.cmp.ganho, hoje: a.cmp.dia.ganho ?? -Infinity, ret: a.xirr ?? a.simples ?? -Infinity})[key];
   return [...lista].sort((x, y) => { const p = val(x), q = val(y); return (p < q ? -1 : p > q ? 1 : 0) * dir; });
 }
 
@@ -2454,6 +2542,21 @@ function rodarAutotestes(){
   const bm = Calc.benchmark(Calc.contexto(stB, fimRF), Calc.agrupar(stB), fimRF, null);
   chk('Benchmark: mesmos aportes no CDI = 1.000 × 1,0005^252', 1000 * Math.pow(1.0005, 252), bm.cdi.valor, 1e-6);
   chk('CDB 100% do CDI rende igual ao benchmark CDI', bm.cdi.valor, valRF(stB, fimRF), 1e-9);
+
+  // Rendeu hoje
+  const sd = vazio();
+  sd.ativos = [{id: 'e', nome: 'ETF', classe: 'Exterior', moeda: 'USD', codigo: 'X'}];
+  sd.lancamentos = [{id: '1', ativoId: 'e', data: '2025-01-02', tipo: 'aporte', valor: 1000, preco: 100, quantidade: 10, cotacao: 5}, {id: '2', ativoId: 'e', data: '2025-04-01', tipo: 'aporte', valor: 218, preco: 109, quantidade: 2, cotacao: 5.55}];
+  sd.series.px.e = {'2025-04-01': 110}; sd.series.fx.USD = {'2025-04-01': 5.6};
+  const emD = new Date('2025-04-01T15:00:00').toISOString();
+  sd.atual = {px: {e: {preco: 110, em: emD, ant: 108}}, fx: {USD: {valor: 5.6, em: emD, ant: 5.5}}};
+  const dia = (s, D, m) => Calc.rendeuHoje(Calc.contexto(s, D, m), Calc.agrupar(s));
+  chk('Hoje em US$: 10 × (110 − 108) + 2 × (110 − 109) = 22; o aporte do dia não conta', 22, dia(sd, '2025-04-01', 'USD').ganho, 1e-9);
+  chk('Hoje em R$ inclui o câmbio: 12×110×5,60 − 10×108×5,50 − 218×5,55 = 242,10', 242.1, dia(sd, '2025-04-01').ganho, 1e-9);
+  chk('Sem cotação de hoje: vazio (nunca número inventado)', null, dia(sd, '2025-04-02').ganho);
+  chk('Renda fixa numa segunda-feira: rende o CDI da sexta, 1.000 × (1,0005³ − 1,0005²)', 1000 * (Math.pow(1.0005, 3) - Math.pow(1.0005, 2)), dia(mk('CDI', 100), '2025-01-06').ganho, 1e-6);
+  chk('Renda fixa no domingo: zero', 0, dia(mk('CDI', 100), '2025-01-05').ganho, 1e-9);
+  chk('Feriados: Carnaval e Corpus Christi de 2027 não são dias úteis', 'false false true', [diaUtil('2027-02-09'), diaUtil('2027-05-27'), diaUtil('2026-12-31')].join(' '));
 
   // Diversos
   const g30 = Calc.agrupar(Object.assign(vazio(), {ativos: [{id: 'x', nome: 'X', classe: 'Outro', moeda: 'BRL'}], lancamentos: [{id: 'l', ativoId: 'x', data: '2025-01-01', tipo: 'aporte', valor: 1000, preco: 10, quantidade: 100}]}));
